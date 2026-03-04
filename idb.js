@@ -24,3 +24,11 @@ export function idbPut(store, value) {
     r.onerror = () => reject(r.error);
   });
 }
+
+export function idbDel(store, key) {
+  return new Promise((resolve, reject) => {
+    const r = store.delete(key);
+    r.onsuccess = () => resolve(true);
+    r.onerror = () => reject(r.error);
+  });
+}

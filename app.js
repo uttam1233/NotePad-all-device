@@ -1,5 +1,4 @@
-import { openDB, tx, idbGet, idbPut } from "./idb.js";
-
+import { openDB, tx, idbGet, idbPut, idbDel } from "./idb.js";
 /**
  * DrawNote Pro — Stable v3
  * - Vector ink (pen/marker) + vector segment eraser
@@ -42,6 +41,151 @@ function escapeHtml(s) {
   }[m]));
 }
 
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function exportPNGView() {
+  const r = wrap.getBoundingClientRect();
+  const out = document.createElement("canvas");
+  out.width = Math.round(r.width);
+  out.height = Math.round(r.height);
+  const c = out.getContext("2d", { alpha: false });
+
+  // draw same as render(), but onto out canvas
+  // background
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, out.width, out.height);
+
+  // mimic your background grid in screen space
+  // (reuse existing function but it depends on wrap/view, so easiest:
+  // call drawBackgroundGrid(c) after temporarily faking ctx2 using same r/view)
+  // You can directly call your existing drawBackgroundGrid(c) because it uses wrap + view.
+  drawBackgroundGrid(c);
+
+  // world content
+  c.save();
+  c.translate(view.offsetX, view.offsetY);
+  c.scale(view.scale, view.scale);
+
+  drawRaster(c);
+
+  for (const layer of notebook.layers) {
+    if (!layer.visible) continue;
+    c.save();
+    c.globalAlpha = layer.opacity ?? 1;
+    for (const it of (layer.items || [])) {
+      if (it.kind === "stroke") drawStroke(c, it);
+      else if (it.kind === "shape") drawShape(c, it);
+      else if (it.kind === "text") drawText(c, it);
+      else if (it.kind === "image") drawImage(c, it);
+    }
+    c.restore();
+  }
+
+  c.restore();
+
+  const blob = await new Promise(res => out.toBlob(res, "image/png"));
+  downloadBlob(blob, `${(notebook.title || "note").replace(/[^a-z0-9\\-_ ]/gi,"")}-view.png`);
+}
+
+async function exportPNGAll() {
+  // compute bounds from vector items
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+  for (const layer of notebook.layers) {
+    for (const it of (layer.items || [])) {
+      const b = bboxOfItem(it);
+      if (!b) continue;
+      minX = Math.min(minX, b.x1);
+      minY = Math.min(minY, b.y1);
+      maxX = Math.max(maxX, b.x2);
+      maxY = Math.max(maxY, b.y2);
+    }
+  }
+
+  // include raster tiles bounds from DB (not only loaded tiles)
+  const rows = await dbAllByIndex("tiles", "noteId", notebook.id);
+  for (const row of rows) {
+    const x1 = row.tx * TILE_WORLD;
+    const y1 = row.ty * TILE_WORLD;
+    const x2 = x1 + TILE_WORLD;
+    const y2 = y1 + TILE_WORLD;
+    minX = Math.min(minX, x1);
+    minY = Math.min(minY, y1);
+    maxX = Math.max(maxX, x2);
+    maxY = Math.max(maxY, y2);
+  }
+
+  if (!isFinite(minX)) {
+    showToast("Nothing to export");
+    return;
+  }
+
+  // add padding
+  const pad = 40;
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+
+  // limit export size to avoid memory crash
+  const maxPx = 5000; // safe-ish
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const scale = Math.min(1, maxPx / Math.max(w, h));
+
+  const out = document.createElement("canvas");
+  out.width = Math.round(w * scale);
+  out.height = Math.round(h * scale);
+  const c = out.getContext("2d", { alpha: false });
+
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, out.width, out.height);
+
+  c.save();
+  c.scale(scale, scale);
+  // translate world so minX/minY maps to 0,0
+  c.translate(-minX, -minY);
+
+  // Apply view transform NOT needed here; we want world directly
+  // Draw raster tiles from loaded memory if present:
+  // We'll draw from loaded tiles Map for those present.
+  if (notebook.raster?.visible) {
+    c.save();
+    c.globalAlpha = notebook.raster.opacity ?? 1;
+    for (const [key, t] of tiles.entries()) {
+      const [txS, tyS] = key.split(",");
+      const txN = Number(txS), tyN = Number(tyS);
+      c.drawImage(t.canvas, txN * TILE_WORLD, tyN * TILE_WORLD, TILE_WORLD, TILE_WORLD);
+    }
+    c.restore();
+  }
+
+  // Draw vectors
+  for (const layer of notebook.layers) {
+    if (!layer.visible) continue;
+    c.save();
+    c.globalAlpha = layer.opacity ?? 1;
+    for (const it of (layer.items || [])) {
+      if (it.kind === "stroke") drawStroke(c, it);
+      else if (it.kind === "shape") drawShape(c, it);
+      else if (it.kind === "text") drawText(c, it);
+      else if (it.kind === "image") drawImage(c, it);
+    }
+    c.restore();
+  }
+
+  c.restore();
+
+  const blob = await new Promise(res => out.toBlob(res, "image/png"));
+  downloadBlob(blob, `${(notebook.title || "note").replace(/[^a-z0-9\\-_ ]/gi,"")}-all.png`);
+}
+
 function dist2(a, b) {
   const dx = a.x - b.x, dy = a.y - b.y;
   return dx * dx + dy * dy;
@@ -74,7 +218,7 @@ function normalizeTool(t) {
 
 // ------------------------- DB -------------------------
 const DB_NAME = "drawnote_pro_v3";
-const DB_VER = 1;
+const DB_VER = 2;
 
 let db;
 
@@ -84,13 +228,19 @@ let db;
 
 async function initDB() {
   db = await openDB(DB_NAME, DB_VER, {
-    upgrade(db) {
+    upgrade(db, tx) {
+    if (!db.objectStoreNames.contains("notebooks")) {
       const nb = db.createObjectStore("notebooks", { keyPath: "id" });
       nb.createIndex("updatedAt", "updatedAt");
-
+    }
+    if (!db.objectStoreNames.contains("tiles")) {
       const tiles = db.createObjectStore("tiles", { keyPath: "id" });
       tiles.createIndex("noteId", "noteId");
     }
+    if (!db.objectStoreNames.contains("meta")) {
+      db.createObjectStore("meta", { keyPath: "key" });
+    }
+  }
   });
 }
 
@@ -123,6 +273,78 @@ async function dbAllByIndex(storeName, indexName, key) {
   await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); });
   return out;
 }
+
+async function renameCurrentNotebook() {
+  if (!notebook) return;
+
+  const title = prompt("Rename file:", notebook.title || "My Infinite Notebook");
+  if (title === null) return;
+
+  notebook.title = title.trim() || notebook.title;
+  scheduleSaveNotebook();       // uses your existing autosave logic
+  showToast("Renamed");
+}
+
+async function dbDel(storeName, key) {
+  const [store, t] = tx(db, storeName, "readwrite");
+  await idbDel(store, key);
+  await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); });
+}
+
+async function metaGet(key) {
+  const [store, t] = tx(db, "meta", "readonly");
+  const v = await idbGet(store, key);
+  await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); });
+  return v?.value ?? null;
+}
+
+async function deleteCurrentNotebook() {
+  if (!notebook) return;
+
+  const ok = confirm(`Delete "${notebook.title}"?\nThis will also delete all raster tiles of this file.`);
+  if (!ok) return;
+
+  // delete tiles for this notebook
+  const rows = await dbAllByIndex("tiles", "noteId", notebook.id);
+  for (const row of rows) {
+    await dbDel("tiles", row.id);
+  }
+
+  // delete notebook record
+  await dbDel("notebooks", notebook.id);
+
+  // pick another notebook if exists, else create a fresh one
+  const [store] = tx(db, "notebooks", "readonly");
+  const all = await new Promise((resolve) => {
+    const out = [];
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (cur) { out.push(cur.value); cur.continue(); }
+      else resolve(out);
+    };
+    req.onerror = () => resolve(out);
+  });
+
+  if (all.length) {
+    all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    notebook = all[0];
+    await metaSet("activeNotebookId", notebook.id);
+    await loadTilesForNotebook();
+    refreshLayersUI();
+    requestRender();
+    showToast("Deleted file (switched)");
+  } else {
+    await createNewNotebook();
+  }
+}
+
+async function metaSet(key, value) {
+  const [store, t] = tx(db, "meta", "readwrite");
+  await idbPut(store, { key, value });
+  await new Promise((res, rej) => { t.oncomplete = res; t.onerror = () => rej(t.error); });
+}
+
 
 // ------------------------- App State -------------------------
 const state = {
@@ -1296,8 +1518,34 @@ function bindPointerEvents() {
   });
 }
 
+
+async function createNewNotebook() {
+  const title = prompt("New file name:", "My Infinite Notebook");
+  if (title === null) return;
+
+  notebook = defaultNotebook();
+  notebook.title = title.trim() || "My Infinite Notebook";
+
+  await dbPut("notebooks", notebook);
+  await metaSet("activeNotebookId", notebook.id);
+
+  await loadTilesForNotebook();
+  refreshLayersUI();
+  requestRender();
+
+  setStatus("Auto-saved");
+  showToast("Created new file");
+}
+
 // ------------------------- Load / Create Notebook -------------------------
 async function loadOrCreateNotebook() {
+  const activeId = await metaGet("activeNotebookId");
+  if (activeId) {
+    const found = await dbGet("notebooks", activeId);
+    if (found) {
+      notebook = found;
+    }
+  }
   const [store] = tx(db, "notebooks", "readonly");
   const all = await new Promise((resolve) => {
     const out = [];
@@ -1309,6 +1557,69 @@ async function loadOrCreateNotebook() {
     };
     req.onerror = () => resolve(out);
   });
+
+  async function createNewNotebook() {
+    const title = prompt("New file name:", "My Infinite Notebook");
+    if (title === null) return;
+    notebook = defaultNotebook();
+    notebook.title = title.trim() || "My Infinite Notebook";
+    await dbPut("notebooks", notebook);
+    await metaSet("activeNotebookId", notebook.id);
+    await loadTilesForNotebook();
+    refreshLayersUI();
+    requestRender();
+    setStatus("Auto-saved");
+    showToast("Created new file");
+  }
+
+  async function renameCurrentNotebook() {
+    if (!notebook) return;
+    const title = prompt("Rename file:", notebook.title || "My Infinite Notebook");
+    if (title === null) return;
+    notebook.title = title.trim() || notebook.title;
+    scheduleSaveNotebook(); // uses your existing saver
+    showToast("Renamed");
+  }
+
+  async function deleteCurrentNotebook() {
+    if (!notebook) return;
+    const ok = confirm(`Delete "${notebook.title}" ? This will remove all its raster tiles too.`);
+    if (!ok) return;
+
+    // delete all tiles for this notebook
+    const rows = await dbAllByIndex("tiles", "noteId", notebook.id);
+    for (const row of rows) {
+      await dbDel("tiles", row.id);
+    }
+
+    // delete notebook itself
+    await dbDel("notebooks", notebook.id);
+
+    // load another notebook or create fresh
+    const [store] = tx(db, "notebooks", "readonly");
+    const all = await new Promise((resolve) => {
+      const out = [];
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (cur) { out.push(cur.value); cur.continue(); }
+        else resolve(out);
+      };
+      req.onerror = () => resolve(out);
+    });
+
+    if (all.length) {
+      all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      notebook = all[0];
+      await metaSet("activeNotebookId", notebook.id);
+      await loadTilesForNotebook();
+      refreshLayersUI();
+      requestRender();
+      showToast("Switched to another file");
+    } else {
+      await createNewNotebook();
+  }
+}
 
   if (all.length) {
     all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -1331,6 +1642,7 @@ async function loadOrCreateNotebook() {
   }
 
   await loadTilesForNotebook();
+  await metaSet("activeNotebookId", notebook.id);
   refreshLayersUI();
 }
 
@@ -1364,6 +1676,17 @@ async function loadOrCreateNotebook() {
   btnWriteMode = $("#btnWriteMode");
 
   filePicker = $("#filePicker");
+  
+  const docFilePicker = $("#docFilePicker");
+  const btnImportDoc = $("#btnImportDoc");
+
+  const btnNewDoc = $("#btnNewDoc");
+  const btnRenameDoc = $("#btnRenameDoc");
+  const btnDeleteDoc = $("#btnDeleteDoc");
+  const btnExportView = $("#btnExportView");
+  const btnExportAll = $("#btnExportAll");
+
+
   if (!filePicker) {
     console.error("Missing #filePicker input in index.html");
   }
@@ -1393,8 +1716,22 @@ async function loadOrCreateNotebook() {
     const f = filePicker.files?.[0];
     if (!f) return;
 
+    // Allow only PNG/JPEG
+    const okMime = (f.type === "image/png" || f.type === "image/jpeg");
+    const name = (f.name || "").toLowerCase();
+    const okExt = (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg"));
+
+    if (!(okMime || okExt)) {
+      showToast("Only PNG or JPEG images are allowed.");
+      filePicker.value = "";
+      return;
+    }
+
     const L = activeLayer();
-    if (!L || L.locked) { showToast("Layer locked"); return; }
+    if (!L || L.locked) {
+      showToast("Layer locked");
+      return;
+    }
 
     const dataUrl = await fileToDataURL(f);
     const img = await loadImage(dataUrl);
@@ -1405,22 +1742,17 @@ async function loadOrCreateNotebook() {
     const w = (img.width || 300) * scale;
     const h = (img.height || 200) * scale;
 
-    const it = { id: uuid(), kind: "image", x: place.x - w/2, y: place.y - h/2, w, h, dataUrl };
+    const it = { id: uuid(), kind: "image", x: place.x - w / 2, y: place.y - h / 2, w, h, dataUrl };
     L.items.push(it);
-    imageCache.set(it.id, img);
 
+    imageCache.set(it.id, img);
     scheduleSaveNotebook();
     requestRender();
     setTool(Tool.pen);
- });
-
-  sizeEl?.addEventListener("input", () => {
-    state.width = +sizeEl.value;
-    if (sizeVal) sizeVal.textContent = String(state.width);
   });
-  opacityEl?.addEventListener("input", () => {
-    state.opacity = (+opacityEl.value) / 100;
-    if (opacityVal) opacityVal.textContent = `${opacityEl.value}%`;
+    opacityEl?.addEventListener("input", () => {
+      state.opacity = (+opacityEl.value) / 100;
+      if (opacityVal) opacityVal.textContent = `${opacityEl.value}%`;
   });
   colorEl?.addEventListener("input", () => {
     state.color = colorEl.value;
@@ -1437,12 +1769,69 @@ async function loadOrCreateNotebook() {
     showToast(`Snap: ${state.snap ? "ON" : "OFF"}`);
   });
 
+  btnImportDoc?.addEventListener("click", () => {
+    docFilePicker.value = "";
+    docFilePicker.click();
+  });
+
+  docFilePicker?.addEventListener("change", async () => {
+  const f = docFilePicker.files?.[0];
+  if (!f) return;
+
+  try {
+    const text = await f.text();
+    const data = JSON.parse(text);
+
+    if (!data || !data.notebook) {
+      alert("Invalid file");
+      return;
+    }
+
+    // Create new notebook from imported content
+    const imported = data.notebook;
+    const oldId = imported.id;
+    imported.id = uuid();
+    imported.updatedAt = now();
+    imported.title = imported.title || f.name.replace(/\\.[^.]+$/, "");
+
+    await dbPut("notebooks", imported);
+
+    // import tiles if present
+    if (Array.isArray(data.tiles)) {
+      for (const t of data.tiles) {
+        // t: {tx,ty,pngBase64}
+        const id = `${imported.id}:${t.tx}:${t.ty}`;
+        const blob = await (await fetch(t.pngBase64)).blob();
+        await dbPut("tiles", { id, noteId: imported.id, tx: t.tx, ty: t.ty, pngBlob: blob });
+      }
+    }
+
+    await metaSet("activeNotebookId", imported.id);
+    notebook = imported;
+    await loadTilesForNotebook();
+    refreshLayersUI();
+    requestRender();
+    showToast("Imported file");
+  } catch (e) {
+    alert("Import failed");
+  }
+  });
+
   // Make space buttons = nudge view then back to pen
   btnShiftUp?.addEventListener("click", () => nudgeView(0, -NUDGE));
   btnShiftDown?.addEventListener("click", () => nudgeView(0, NUDGE));
   btnShiftLeft?.addEventListener("click", () => nudgeView(-NUDGE, 0));
   btnShiftRight?.addEventListener("click", () => nudgeView(NUDGE, 0));
   btnWriteMode?.addEventListener("click", () => setTool(Tool.pen));
+
+  
+  btnNewDoc?.addEventListener("click", createNewNotebook);
+  btnRenameDoc?.addEventListener("click", renameCurrentNotebook);
+  btnDeleteDoc?.addEventListener("click", deleteCurrentNotebook);
+
+  btnExportView?.addEventListener("click", exportPNGView);
+  btnExportAll?.addEventListener("click", exportPNGAll);
+
 
   // Init
   setStatus("Starting…");

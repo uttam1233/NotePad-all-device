@@ -82,9 +82,16 @@
 
         <div class="sep"></div>
 
+        <button id="btnNewDoc" class="btn">New</button>
+        <button id="btnRenameDoc" class="btn">Rename</button>
+        <button id="btnDeleteDoc" class="btn danger">Delete</button>
+        <div class="sep"></div>
+
+        <button id="btnImportDoc" class="btn">Import</button>
+        <input id="docFilePicker" type="file" accept=".dnp,application/json" hidden />
+
         <button id="btnExportView" class="btn">PNG View</button>
         <button id="btnExportAll" class="btn">PNG All</button>
-        <button id="btnExportJSON" class="btn">Backup</button>
     </div>
   </header>
 
@@ -122,7 +129,7 @@
     <section class="canvasWrap" id="wrap">
       <canvas id="canvas"></canvas>
       <canvas id="overlay"></canvas>
-      <input id="filePicker" type="file" accept="image/*" hidden />
+      <input id="filePicker" type="file" accept="image/png,image/jpeg" hidden />
     </section>
   </main>
 
