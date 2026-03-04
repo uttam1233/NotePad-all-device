@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#111827" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+
+  <title>DrawNote Pro (PWA v2)</title>
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="left">
+      <button id="btnMenu" class="btn" title="Layers/Tools">☰</button>
+      <div class="title">
+        <div class="appname">DrawNote Pro</div>
+        <div id="docStatus" class="status">Loading…</div>
+      </div>
+    </div>
+
+    <div class="center tools">
+      <div class="seg">
+        <button class="btn tool active" data-tool="pen">Pen</button>
+        <button class="btn tool" data-tool="marker">Marker</button>
+        <button class="btn tool" data-tool="eraser">Eraser</button>
+        <button class="btn tool" data-tool="rasterPen">Raster Ink</button>
+        <button class="btn tool" data-tool="pixelEraser">Pixel Eraser</button>
+        <button class="btn tool" data-tool="shape">Shape</button>
+        <button class="btn tool" data-tool="select">Select</button>
+        <button class="btn tool" data-tool="hand">Hand</button>
+        <button class="btn tool" data-tool="text">Text</button>
+        <button class="btn tool" data-tool="image">Image</button>
+      </div>
+
+      <div class="control">
+        <label>Size</label>
+        <input id="size" type="range" min="1" max="40" value="6" />
+        <span id="sizeVal" class="mini">6</span>
+      </div>
+
+      <div class="control">
+        <label>Opacity</label>
+        <input id="opacity" type="range" min="10" max="100" value="100" />
+        <span id="opacityVal" class="mini">100%</span>
+      </div>
+
+      <div class="control colorbox">
+        <label>Color</label>
+        <input id="color" type="color" value="#111111" />
+        <div id="palette" class="palette"></div>
+      </div>
+
+      <div class="control">
+        <label>Shape</label>
+        <select id="shapeKind" class="select">
+          <option value="line">Line</option>
+          <option value="rect">Rectangle</option>
+          <option value="ellipse">Ellipse</option>
+        </select>
+      </div>
+
+      <div class="control">
+        <label>Snap</label>
+        <button id="btnSnap" class="btn small" title="Snap angles / square / circle">ON</button>
+      </div>
+    </div>
+
+    <div class="right">
+        <button id="btnUndo" class="btn" title="Undo">↶</button>
+        <button id="btnRedo" class="btn" title="Redo">↷</button>
+
+        <div class="sep"></div>
+
+        <button id="btnShiftUp" class="btn" title="Move content up (make space at bottom)">↑</button>
+        <button id="btnShiftDown" class="btn" title="Move content down (make space at top)">↓</button>
+        <button id="btnShiftLeft" class="btn" title="Move content left (make space at right)">←</button>
+        <button id="btnShiftRight" class="btn" title="Move content right (make space at left)">→</button>
+        <button id="btnWriteMode" class="btn" title="Back to writing (Pen)">Write</button>
+
+        <div class="sep"></div>
+
+        <button id="btnExportView" class="btn">PNG View</button>
+        <button id="btnExportAll" class="btn">PNG All</button>
+        <button id="btnExportJSON" class="btn">Backup</button>
+    </div>
+  </header>
+
+  <main class="main">
+    <aside id="sidebar" class="sidebar hidden">
+      <div class="sideHeader">
+        <div class="sideTitle">Layers</div>
+        <div class="row">
+          <button id="btnAddLayer" class="btn small">Add</button>
+          <button id="btnRenameLayer" class="btn small">Rename</button>
+          <button id="btnDeleteLayer" class="btn small danger">Delete</button>
+        </div>
+      </div>
+
+      <div id="layersList" class="layersList"></div>
+
+      <div class="sideSection">
+        <div class="sideLabel">Layer Opacity</div>
+        <input id="layerOpacity" type="range" min="10" max="100" value="100" />
+        <div class="miniRow"><span id="layerOpacityVal">100%</span></div>
+      </div>
+
+      <div class="sideSection">
+        <div class="sideLabel">Tips</div>
+        <div class="tips">
+          <div>• One finger draws (Pen/Marker). Two fingers: pan/zoom always.</div>
+          <div>• Hand tool: one-finger pan.</div>
+          <div>• Shapes: choose kind, Snap ON to angle-snap / square / circle.</div>
+          <div>• Eraser removes parts of strokes (segment erase).</div>
+          <div>• Layers: hide/lock/reorder. New items go to active layer.</div>
+        </div>
+      </div>
+    </aside>
+
+    <section class="canvasWrap" id="wrap">
+      <canvas id="canvas"></canvas>
+      <canvas id="overlay"></canvas>
+      <input id="filePicker" type="file" accept="image/*" hidden />
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- IMPORTANT: module script -->
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
